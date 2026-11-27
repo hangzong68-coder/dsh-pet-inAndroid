@@ -94,6 +94,7 @@ class PetConfig(private val ctx: Context) {
         private val K_CLICK_SOUND = booleanPreferencesKey("click_sound_enabled")
         private val K_CLICK_SHOW_BALANCE = booleanPreferencesKey("click_show_balance")
         private val K_CLICK_SHOW_SELF_TALK = booleanPreferencesKey("click_show_self_talk")
+        private val K_PET_PATS = intPreferencesKey("pet_pats")                 // 「摸摸头」累计次数
 
         // ---- 自言自语 ----
         private val K_SELF_TALK = booleanPreferencesKey("self_talk_enabled")
@@ -153,6 +154,19 @@ class PetConfig(private val ctx: Context) {
     suspend fun clickSound() = read(K_CLICK_SOUND, true)
     suspend fun clickShowBalance() = read(K_CLICK_SHOW_BALANCE, false)
     suspend fun clickShowSelfTalk() = read(K_CLICK_SHOW_SELF_TALK, false)
+
+    // ---- 「摸摸头」亲密度（本地计数，见 pet/Affinity.kt）----
+    suspend fun petPats(): Int = read(K_PET_PATS, 0).coerceAtLeast(0)
+
+    /** 记一次摸摸头，返回累计次数（原子 read-modify-write，多开实例也安全） */
+    suspend fun addPetPat(): Int {
+        var total = 0
+        ds.edit { prefs ->
+            total = (prefs[K_PET_PATS] ?: 0) + 1
+            prefs[K_PET_PATS] = total
+        }
+        return total
+    }
 
     suspend fun selfTalkEnabled() = read(K_SELF_TALK, false)
     suspend fun selfTalkMin() = read(K_SELF_TALK_MIN, 20)

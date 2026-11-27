@@ -31,6 +31,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Menu
@@ -52,6 +53,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -171,6 +173,10 @@ class PetMenu(
         var noMove by remember { mutableStateOf(engine.noMove) }
         var lock by remember { mutableStateOf(service.curLock) }
         var physics by remember { mutableStateOf(service.curPhysics) }
+        // 「摸摸头」计数：进菜单时读一次，点一下就地 +1（不关菜单）
+        var pats by remember { mutableStateOf(0) }
+        LaunchedEffect(Unit) { pats = runCatching { cfg.petPats() }.getOrDefault(0) }
+        val patLevel = Affinity.levelOf(pats)
         val blurCfg by cfg.flowBool("blur_enabled", false).collectAsState(initial = false)
         val blurOn = blurCfg && Build.VERSION.SDK_INT >= 31
         fun run(action: suspend () -> Unit) {
@@ -246,6 +252,14 @@ class PetMenu(
                     MenuGroup("互动")
                     MenuItem(Icons.Filled.Send, "AI 对话") { run { service.openChat() } }
                     MenuItem(Icons.Filled.Star, "欧鲸鲸（彩蛋）") { run { EasterEggPopup.showRandom(ctx) } }
+                    MenuItem(
+                        Icons.Filled.Favorite, "摸摸头",
+                        badge = "Lv.$patLevel ${Affinity.titleOf(patLevel)} · $pats 次",
+                    ) {
+                        // 不关菜单：连续摸可以看到计数和等级实时变化
+                        service.patOnce()
+                        pats += 1
+                    }
                     // ---- 播放 ----
                     MenuGroup("播放")
                     MenuItem(Icons.Filled.PlayArrow, "动画集", badge = "91 段") { animHubOpen = true }

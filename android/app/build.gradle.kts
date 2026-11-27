@@ -11,8 +11,8 @@ android {
         applicationId = "com.dshpet.android"
         minSdk = 28
         targetSdk = 34
-        versionCode = 450
-        versionName = "4.5.0"
+        versionCode = 451
+        versionName = "4.5.1"
     }
 
     signingConfigs {

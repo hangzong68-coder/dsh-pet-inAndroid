@@ -16,6 +16,7 @@ import java.io.RandomAccessFile
  * 事件目录内每个 `<agent>.jsonl`，每行一个 JSON：
  *   {"ts": 1750000000.0, "agent": "myagent", "state": "working"}
  *   {"ts": ..., "event": "PreToolUse", "tool": "bash"}   // 事件名按内置映射归一
+ *   {"ts": ..., "say": "在翻手机目录…"}                 // 可选：气泡台词，与 state 可同行
  *
  * ## 目录来源（Android 存储限制）
  * Android 11+ 用 File API 读共享存储的非媒体文件需要 MANAGE_EXTERNAL_STORAGE，
@@ -31,6 +32,8 @@ import java.io.RandomAccessFile
  */
 class AgentEventBus(
     private val context: Context,
+    /** 可选回调：事件里带了 "say" 字段时，把这句话交给上层显示成气泡 */
+    private val onSay: (agent: String, text: String) -> Unit = { _, _ -> },
     private val onState: (agent: String, state: String) -> Unit,
 ) {
     companion object {
@@ -84,6 +87,8 @@ class AgentEventBus(
 
         private const val POLL_MS = 1500L
         private const val READ_BUDGET = 64 * 1024
+        /** say 字段最长保留字符数（气泡放不下更多，也防写方糊大段文本） */
+        private const val MAX_SAY_CHARS = 80
         private val VALID_STATES = setOf(
             "thinking", "working", "attention", "error", "idle", "sleeping"
         )
@@ -277,6 +282,11 @@ class AgentEventBus(
             val raw = line.trimStart().removePrefix("\uFEFF")
             val obj = JSONObject(raw)
             val agent = obj.optString("agent", "agent")
+            // 可选气泡台词：只取一行、限长，防止写方把整段日志糊上来
+            val say = obj.optString("say", "").replace('\n', ' ').replace('\r', ' ').trim()
+            if (say.isNotEmpty()) {
+                runCatching { onSay(agent, say.take(MAX_SAY_CHARS)) }
+            }
             val state = obj.optString("state", "").ifEmpty {
                 val ev = obj.optString("event", "")
                 EVENT_MAP[ev] ?: return

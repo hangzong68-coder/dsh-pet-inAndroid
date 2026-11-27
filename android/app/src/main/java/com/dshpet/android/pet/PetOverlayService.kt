@@ -504,9 +504,15 @@ open class PetOverlayService : Service() {
 
     private fun startAgentBus() {
         if (agentBus != null) return
-        agentBus = com.dshpet.android.plugin.AgentEventBus(this) { agent, state ->
-            onAgentState(agent, state)
-        }.also { it.start() }
+        agentBus = com.dshpet.android.plugin.AgentEventBus(
+            context = this,
+            // 「替我说」：事件行里带 say 字段 → 桌宠原样说出来
+            onSay = { agent, text ->
+                AppLog.log("PLUGIN", "Agent[$agent] say: $text")
+                showBubble(text, 5000)
+            },
+            onState = { agent, state -> onAgentState(agent, state) },
+        ).also { it.start() }
     }
 
     private fun stopAgentBus() {
@@ -779,6 +785,8 @@ open class PetOverlayService : Service() {
         lastTapMs = now
         engine.onTap()
         squash()
+        // 「摸摸头」：本地累计亲密度，每 10 次 / 升级时冒一句（见 Affinity）
+        patOnce()
         // 点击台词绑定（上游 v4.1.0：自定义台词+动画）
         val talk = curClickTalk
         if (talk.isNotBlank()) {
@@ -790,6 +798,28 @@ open class PetOverlayService : Service() {
         } else if (curClickSelfTalk) {
             // 点击自言自语独立于周期性自言自语总开关
             showRandomSelfTalk()
+        }
+    }
+
+    // ================================================================ 摸摸头 / 亲密度
+    /** 记一次摸摸头：界面点按和长按菜单入口共用同一条计数 */
+    fun patOnce() {
+        scope.launch {
+            val pats = runCatching { config.addPetPat() }.getOrNull() ?: return@launch
+            onPetPat(pats)
+        }
+    }
+
+    /** 只在关键节点说话：升级 > 每 10 次；其余点击保持安静，不打断自言语 */
+    private fun onPetPat(pats: Int) {
+        val level = Affinity.levelOf(pats)
+        val prevLevel = Affinity.levelOf(pats - 1)
+        when {
+            level > prevLevel -> showBubble(
+                "Lv.$level ${Affinity.titleOf(level)}｜${Affinity.levelUpLine(level)}",
+                5000,
+            )
+            pats > 0 && pats % 10 == 0 -> showBubble(Affinity.tapLine(pats), 3500)
         }
     }
 

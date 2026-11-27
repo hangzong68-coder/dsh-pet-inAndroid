@@ -62,6 +62,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.ComposeView
@@ -173,10 +175,21 @@ class PetMenu(
         var noMove by remember { mutableStateOf(engine.noMove) }
         var lock by remember { mutableStateOf(service.curLock) }
         var physics by remember { mutableStateOf(service.curPhysics) }
-        // 「摸摸头」计数：进菜单时读一次，点一下就地 +1（不关菜单）
+        // 「摸摸头」：进菜单读一次快照，点一下就地累加（不关菜单，方便连点）
         var pats by remember { mutableStateOf(0) }
-        LaunchedEffect(Unit) { pats = runCatching { cfg.petPats() }.getOrDefault(0) }
+        var patToday by remember { mutableStateOf(0) }
+        var patStreak by remember { mutableStateOf(0) }
+        var patOpen by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) {
+            val s = runCatching { cfg.patStats() }.getOrNull()
+            if (s != null) {
+                pats = s.total
+                patToday = s.today
+                patStreak = s.streak
+            }
+        }
         val patLevel = Affinity.levelOf(pats)
+        val patEnabled by cfg.flowBool("pat_enabled", true).collectAsState(initial = true)
         val blurCfg by cfg.flowBool("blur_enabled", false).collectAsState(initial = false)
         val blurOn = blurCfg && Build.VERSION.SDK_INT >= 31
         fun run(action: suspend () -> Unit) {
@@ -254,11 +267,23 @@ class PetMenu(
                     MenuItem(Icons.Filled.Star, "欧鲸鲸（彩蛋）") { run { EasterEggPopup.showRandom(ctx) } }
                     MenuItem(
                         Icons.Filled.Favorite, "摸摸头",
-                        badge = "Lv.$patLevel ${Affinity.titleOf(patLevel)} · $pats 次",
-                    ) {
-                        // 不关菜单：连续摸可以看到计数和等级实时变化
-                        service.patOnce()
-                        pats += 1
+                        badge = "Lv.$patLevel ${Affinity.titleOf(patLevel)}",
+                    ) { patOpen = !patOpen }
+                    if (patOpen) {
+                        PatPanel(
+                            total = pats,
+                            today = patToday,
+                            streak = patStreak,
+                            enabled = patEnabled,
+                            onToggle = { scope.launch { cfg.setPatEnabled(!patEnabled) } },
+                        ) {
+                            // 不关菜单：可以连点，边点边看进度条
+                            if (patEnabled) {
+                                service.patOnce()
+                                pats += 1
+                                patToday += 1
+                            }
+                        }
                     }
                     // ---- 播放 ----
                     MenuGroup("播放")
@@ -389,6 +414,92 @@ class PetMenu(
                 if (engine.winW == (640.0 * v).toInt()) {
                     Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.width(16.dp))
                 }
+            }
+        }
+    }
+
+    /** 「摸摸头」详情面板：等级进度条 + 今日/连续/总计 + 连点入口 */
+    @Composable
+    private fun PatPanel(
+        total: Int,
+        today: Int,
+        streak: Int,
+        enabled: Boolean,
+        onToggle: () -> Unit,
+        onPat: () -> Unit,
+    ) {
+        val level = Affinity.levelOf(total)
+        val frac = Affinity.progressOf(total).coerceIn(0.03f, 1f)
+        val remain = Affinity.remainToNext(total)
+        val primary = MaterialTheme.colorScheme.primary
+        val muted = MaterialTheme.colorScheme.onSurfaceVariant
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 36.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Lv.$level ${Affinity.titleOf(level)}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    if (remain > 0) "还差 $remain 次升级" else "已经满级",
+                    fontSize = 10.sp,
+                    color = muted,
+                )
+            }
+            Spacer(Modifier.height(5.dp))
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(frac)
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(primary),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row {
+                Text("今日 $today/${Affinity.DAILY_GOAL}", fontSize = 10.sp, color = muted)
+                Spacer(Modifier.width(10.dp))
+                Text("连续 $streak 天", fontSize = 10.sp, color = muted)
+                Spacer(Modifier.weight(1f))
+                Text("总计 $total", fontSize = 10.sp, color = muted)
+            }
+            Spacer(Modifier.height(7.dp))
+            Text(
+                text = if (enabled) "点这里摸一下" else "摸摸头已关闭",
+                fontSize = 12.sp,
+                color = if (enabled) primary else muted,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (enabled) primary.copy(alpha = 0.10f) else Color.Transparent)
+                    .clickable { onPat() }
+                    .padding(vertical = 6.dp),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("启用摸摸头", fontSize = 11.sp, color = muted, modifier = Modifier.weight(1f))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = { onToggle() },
+                    modifier = Modifier.height(22.dp),
+                )
             }
         }
     }

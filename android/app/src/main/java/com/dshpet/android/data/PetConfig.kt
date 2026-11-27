@@ -95,6 +95,10 @@ class PetConfig(private val ctx: Context) {
         private val K_CLICK_SHOW_BALANCE = booleanPreferencesKey("click_show_balance")
         private val K_CLICK_SHOW_SELF_TALK = booleanPreferencesKey("click_show_self_talk")
         private val K_PET_PATS = intPreferencesKey("pet_pats")                 // 「摸摸头」累计次数
+        private val K_PAT_TODAY = intPreferencesKey("pet_pats_today")          // 今日次数
+        private val K_PAT_DAY = stringPreferencesKey("pet_pats_day")           // 今日对应的日期 yyyy-MM-dd
+        private val K_PAT_STREAK = intPreferencesKey("pet_pats_streak")        // 连续摸天数
+        private val K_PAT_ENABLED = booleanPreferencesKey("pat_enabled")       // 摸摸头总开关
 
         // ---- 自言自语 ----
         private val K_SELF_TALK = booleanPreferencesKey("self_talk_enabled")
@@ -156,16 +160,65 @@ class PetConfig(private val ctx: Context) {
     suspend fun clickShowSelfTalk() = read(K_CLICK_SHOW_SELF_TALK, false)
 
     // ---- 「摸摸头」亲密度（本地计数，见 pet/Affinity.kt）----
-    suspend fun petPats(): Int = read(K_PET_PATS, 0).coerceAtLeast(0)
+    /** 一次摸摸头之后的快照，供 UI/文案层决策 */
+    data class PatSnapshot(
+        val total: Int,
+        val today: Int,
+        val streak: Int,
+        /** 今天这一下是不是当天第一次 */
+        val firstToday: Boolean,
+    )
 
-    /** 记一次摸摸头，返回累计次数（原子 read-modify-write，多开实例也安全） */
-    suspend fun addPetPat(): Int {
-        var total = 0
+    suspend fun patEnabled() = read(K_PAT_ENABLED, true)
+    suspend fun setPatEnabled(v: Boolean) = set("pat_enabled", v)
+
+    /** 只读快照（菜单展示用，不写盘） */
+    suspend fun patStats(): PatSnapshot {
+        val p = ds.data.first()
+        val today = dayKey(0)
+        val todayCount = if (p[K_PAT_DAY] == today) (p[K_PAT_TODAY] ?: 0) else 0
+        return PatSnapshot(
+            total = (p[K_PET_PATS] ?: 0).coerceAtLeast(0),
+            today = todayCount,
+            streak = (p[K_PAT_STREAK] ?: 0).coerceAtLeast(0),
+            firstToday = todayCount == 0,
+        )
+    }
+
+    /**
+     * 记一次摸摸头（原子读改写，多开实例也不会互相覆盖）。
+     * 同时维护：累计次数、今日次数、日期、连续天数。
+     */
+    suspend fun addPetPat(): PatSnapshot {
+        var snap = PatSnapshot(0, 0, 0, false)
         ds.edit { prefs ->
-            total = (prefs[K_PET_PATS] ?: 0) + 1
+            val today = dayKey(0)
+            val lastDay = prefs[K_PAT_DAY] ?: ""
+            val prevToday = if (lastDay == today) (prefs[K_PAT_TODAY] ?: 0) else 0
+            val total = (prefs[K_PET_PATS] ?: 0) + 1
+
+            var streak = prefs[K_PAT_STREAK] ?: 0
+            if (lastDay != today) {
+                // 昨天摸过 → 连续 +1；否则从 1 重新数
+                streak = if (lastDay == dayKey(-1)) streak + 1 else 1
+                prefs[K_PAT_DAY] = today
+            } else if (streak == 0) {
+                streak = 1
+            }
+
             prefs[K_PET_PATS] = total
+            prefs[K_PAT_TODAY] = prevToday + 1
+            prefs[K_PAT_STREAK] = streak
+            snap = PatSnapshot(total, prevToday + 1, streak, firstToday = prevToday == 0)
         }
-        return total
+        return snap
+    }
+
+    /** 本地日期键：yyyy-MM-dd，offsetDays 支持取昨天/明天 */
+    private fun dayKey(offsetDays: Int): String {
+        val c = java.util.Calendar.getInstance()
+        c.add(java.util.Calendar.DAY_OF_YEAR, offsetDays)
+        return java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(c.time)
     }
 
     suspend fun selfTalkEnabled() = read(K_SELF_TALK, false)

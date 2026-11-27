@@ -363,6 +363,8 @@ open class PetOverlayService : Service() {
         // 点击台词绑定（上游 v4.1.0）
         curClickTalk = config.clickTalk()
         curThrowStrength = config.throwStrength()
+        // 摸摸头总开关
+        curPatEnabled = config.patEnabled()
 
         // 行为参数：移动概率/散步距离（设置可调）
         val moveProb = config.moveProbability()
@@ -523,6 +525,7 @@ open class PetOverlayService : Service() {
     /** 六态 → 动画/气泡（上游 agent_link_presentation 同款映射） */
     private fun onAgentState(agent: String, state: String) {
         AppLog.log("PLUGIN", "Agent[$agent] 状态: $state")
+        agentBusy = state == "thinking" || state == "working"
         when (state) {
             "thinking", "working" -> {
                 // 联动动作池轮换（写代码/敲击为主）
@@ -802,25 +805,66 @@ open class PetOverlayService : Service() {
     }
 
     // ================================================================ 摸摸头 / 亲密度
+    private var curPatEnabled = true
+    /** Agent 正在干活时不打扰（thinking/working） */
+    private var agentBusy = false
+    private var patLastMs = 0L
+    private var patCombo = 0
+    private val patWindow = ArrayDeque<Long>()
+    private var patCooldownUntil = 0L
+
     /** 记一次摸摸头：界面点按和长按菜单入口共用同一条计数 */
     fun patOnce() {
+        if (!curPatEnabled) return
+        val now = System.currentTimeMillis()
+        // 60 秒滑动窗口：太频繁就"摸秃"并冷却
+        patWindow.addLast(now)
+        while (patWindow.isNotEmpty() && now - patWindow.first() > 60_000L) patWindow.removeFirst()
+        patCombo = if (now - patLastMs <= Affinity.COMBO_MS) patCombo + 1 else 1
+        patLastMs = now
+        if (now < patCooldownUntil) return
+
+        val combo = patCombo
+        val rapid = patWindow.size
         scope.launch {
-            val pats = runCatching { config.addPetPat() }.getOrNull() ?: return@launch
-            onPetPat(pats)
+            val snap = runCatching { config.addPetPat() }.getOrNull() ?: return@launch
+            onPetPat(snap, combo, rapid, now)
         }
     }
 
-    /** 只在关键节点说话：升级 > 每 10 次；其余点击保持安静，不打断自言语 */
-    private fun onPetPat(pats: Int) {
-        val level = Affinity.levelOf(pats)
-        val prevLevel = Affinity.levelOf(pats - 1)
-        when {
-            level > prevLevel -> showBubble(
-                "Lv.$level ${Affinity.titleOf(level)}｜${Affinity.levelUpLine(level)}",
-                5000,
-            )
-            pats > 0 && pats % 10 == 0 -> showBubble(Affinity.tapLine(pats), 3500)
+    /**
+     * 反馈优先级：摸秃冷却 > Agent 忙 > 升级 > 里程碑 > 当天首次 > 连击 > 当日达标 > 每 10 次的时段闲聊。
+     * 都不命中就保持安静，只留 Q 弹和音效。
+     */
+    private fun onPetPat(snap: com.dshpet.android.data.PetConfig.PatSnapshot, combo: Int, rapid: Int, now: Long) {
+        val level = Affinity.levelOf(snap.total)
+        val prevLevel = Affinity.levelOf(snap.total - 1)
+        val leveledUp = level > prevLevel
+
+        val text: String? = when {
+            rapid >= Affinity.ANNOY_LIMIT -> {
+                patCooldownUntil = now + Affinity.COOLDOWN_MS
+                patWindow.clear()
+                AppLog.log("PAT", "摸秃，进入 ${Affinity.COOLDOWN_MS / 1000}s 冷却")
+                Affinity.annoyedLine(snap.total)
+            }
+            agentBusy && !leveledUp -> Affinity.busyLine(snap.total)
+            leveledUp -> "Lv.$level ${Affinity.titleOf(level)}｜${Affinity.levelUpLine(level)}"
+            Affinity.milestoneOf(snap.total) != null -> Affinity.milestoneLine(snap.total)
+            snap.firstToday -> Affinity.todayFirstLine(snap.streak)
+            else -> Affinity.comboLine(combo)
+                ?: if (snap.today == Affinity.DAILY_GOAL) Affinity.dailyGoalLine(snap.streak)
+                else if (snap.total % 10 == 0) Affinity.timeLine(now, snap.total / 10)
+                else null
         }
+
+        text?.let { showBubble(it, 4500) }
+
+        // 升级时换个动作庆祝一下（只用现成的点击回应池，不引入新素材）
+        if (leveledUp && engine.clicks.isNotEmpty()) {
+            engine.switch(engine.clicks[kotlin.random.Random.nextInt(engine.clicks.size)])
+        }
+        AppLog.log("PAT", "total=${snap.total} today=${snap.today} streak=${snap.streak} lv=$level combo=$combo rapid=$rapid")
     }
 
     // ================================================================ Q 弹
@@ -951,6 +995,7 @@ open class PetOverlayService : Service() {
         watch(c.flowBool("shift_drag", false)) { v -> curShiftDrag = v as Boolean }
         watch(c.flowString("throw_strength", "standard")) { v -> curThrowStrength = v as String }
         watch(c.flowString("click_talk", "")) { v -> curClickTalk = v as String }
+        watch(c.flowBool("pat_enabled", true)) { v -> curPatEnabled = v as Boolean }
         watch(c.flowBool("drag_physics", false)) { v -> curPhysics = v as Boolean }
         watch(c.flowBool("pet_collision", true)) { v ->
             curCollision = v as Boolean
